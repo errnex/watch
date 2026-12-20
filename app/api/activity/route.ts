@@ -1,3 +1,4 @@
+import { friendlyStoreError, storeErrorStatus } from "@/lib/store/errors";
 import { readStore } from "@/lib/store";
 
 export async function GET() {
@@ -9,8 +10,8 @@ export async function GET() {
     });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Could not load activity." },
-      { status: 500 },
+      { error: friendlyStoreError(error, "Could not load activity.") },
+      { status: storeErrorStatus(error) },
     );
   }
 }

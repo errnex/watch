@@ -18,7 +18,6 @@ import {
 } from "../evm";
 import { isUnlimitedAllowance } from "../format";
 import { assessSpender } from "../risk";
-import { flushRpcHealth } from "../rpc/failover";
 import { solanaTokenAccounts } from "../solana";
 import { readStore, saveApprovals } from "../store";
 import type { ApprovalRecord, ChainId, EvmChainId, RiskSeverity, Wallet } from "../types";
@@ -46,7 +45,6 @@ export async function scanAllApprovals(budgetMs = APPROVAL_SCAN_BUDGET_MS): Prom
   );
   const approvals = nested.flat();
   await saveApprovals(approvals);
-  await flushRpcHealth();
   return approvals;
 }
 

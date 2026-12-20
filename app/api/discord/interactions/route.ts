@@ -1,6 +1,7 @@
 import { after } from "next/server";
 import { handleSlashCommand } from "@/lib/discord/commands";
 import { verifyDiscordRequest } from "@/lib/discord/verify";
+import { friendlyStoreError } from "@/lib/store/errors";
 
 export const maxDuration = 60;
 
@@ -30,8 +31,15 @@ export async function POST(request: Request) {
 
   const slow = ["balances", "approvals", "rpc"].includes(interaction.data?.name || "");
   if (!slow) {
-    const content = await handleSlashCommand(interaction);
-    return Response.json({ type: 4, data: { content } });
+    try {
+      const content = await handleSlashCommand(interaction);
+      return Response.json({ type: 4, data: { content } });
+    } catch (error) {
+      return Response.json({
+        type: 4,
+        data: { content: friendlyStoreError(error, "Wallet Watch could not complete that command.") },
+      });
+    }
   }
 
   after(() => followUp(interaction));
@@ -43,7 +51,12 @@ async function followUp(interaction: {
   token?: string;
   data?: { name?: string; options?: { name: string; value?: string }[] };
 }) {
-  const content = await handleSlashCommand({ type: 2, data: interaction.data });
+  let content: string;
+  try {
+    content = await handleSlashCommand({ type: 2, data: interaction.data });
+  } catch (error) {
+    content = friendlyStoreError(error, "Wallet Watch could not complete that command.");
+  }
   if (!interaction.application_id || !interaction.token) return;
   await fetch(
     `https://discord.com/api/v10/webhooks/${interaction.application_id}/${interaction.token}/messages/@original`,

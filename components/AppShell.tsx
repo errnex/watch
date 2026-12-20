@@ -17,10 +17,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [scanning, setScanning] = useState(false);
   const [message, setMessage] = useState("");
+  const [messageError, setMessageError] = useState(false);
 
   async function scanNow() {
     setScanning(true);
     setMessage("");
+    setMessageError(false);
     try {
       const response = await fetch("/api/scan", { method: "POST" });
       const data = await readApiJson<{
@@ -38,6 +40,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         `Scan complete: ${data.tokens} ${tokenLabel}, ${data.approvals} ${approvalLabel}, ${data.newTransfers} ${transferLabel}.${suffix}`,
       );
     } catch (error) {
+      setMessageError(true);
       setMessage(error instanceof Error ? error.message : "Scan failed");
     } finally {
       setScanning(false);
@@ -83,7 +86,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
       </header>
       {message ? (
-        <div className="mx-auto max-w-7xl px-4 pt-4 text-sm text-[#3ee0b0]">{message}</div>
+        <div className={`mx-auto max-w-7xl px-4 pt-4 text-sm ${messageError ? "text-red-300" : "text-[#3ee0b0]"}`}>
+          {message}
+        </div>
       ) : null}
       <main className="mx-auto max-w-7xl px-4 py-6">{children}</main>
     </div>

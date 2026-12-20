@@ -22,6 +22,28 @@ export function emptyStore(): StoreData {
   };
 }
 
+export const STORE_LIMITS = {
+  transfers: 200,
+  tokens: 300,
+  approvals: 150,
+} as const;
+
+export function compactStore(data: StoreData): StoreData {
+  return {
+    ...data,
+    transfers: data.transfers.slice(0, STORE_LIMITS.transfers),
+    tokens: data.tokens.slice(0, STORE_LIMITS.tokens).map((token) => ({
+      ...token,
+      riskNotes: token.riskNotes.slice(0, 6).map((note) => note.slice(0, 160)),
+    })),
+    approvals: data.approvals.slice(0, STORE_LIMITS.approvals).map((approval) => ({
+      ...approval,
+      reasons: approval.reasons.slice(0, 6).map((reason) => reason.slice(0, 160)),
+    })),
+    rpcHealth: [],
+  };
+}
+
 export function normalizeStore(raw: Partial<StoreData> | null | undefined): StoreData {
   const base = emptyStore();
   if (!raw) return base;
@@ -35,14 +57,14 @@ export function normalizeStore(raw: Partial<StoreData> | null | undefined): Stor
         }
       : fallback;
   });
-  return {
+  return compactStore({
     wallets: raw.wallets ?? [],
     transfers: raw.transfers ?? [],
     checkpoints: raw.checkpoints ?? [],
     tokens: raw.tokens ?? [],
     approvals: raw.approvals ?? [],
     chainConfigs: configs,
-    rpcHealth: raw.rpcHealth ?? [],
+    rpcHealth: [],
     lastScanAt: raw.lastScanAt ?? null,
-  };
+  });
 }

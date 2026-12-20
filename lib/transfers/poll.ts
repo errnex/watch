@@ -6,7 +6,6 @@ import {
   padTopicAddress,
   topicToAddress,
 } from "../chains";
-import { flushRpcHealth } from "../rpc/failover";
 import { notifyTransfers } from "../discord/notify";
 import {
   erc20Metadata,
@@ -21,12 +20,8 @@ import {
   solanaSignatures,
   solanaTransaction,
 } from "../solana";
-import {
-  appendTransfers,
-  markScanned,
-  readStore,
-  upsertCheckpoints,
-} from "../store";
+import { readStore, updateStore } from "../store";
+import { latestCheckpointSavedAt, shouldPersistPoll } from "./poll-persist";
 import type {
   Checkpoint,
   EvmChainId,
@@ -91,10 +86,49 @@ export async function pollTransfers(deadline = deadlineIn(20_000)): Promise<Poll
 
   await mapLimit(jobs, 4, (job) => job());
 
-  const inserted = await appendTransfers(newTransfers);
-  if (checkpoints.length) await upsertCheckpoints(checkpoints);
-  await markScanned();
-  await flushRpcHealth();
+  if (store.wallets.length === 0) {
+    return { scannedWallets: 0, newTransfers: [], errors };
+  }
+
+  const seen = new Set(store.transfers.map((item) => item.id));
+  const freshTransfers = newTransfers.filter((item) => !seen.has(item.id));
+  const missingCheckpoint = checkpoints.some(
+    (checkpoint) =>
+      !store.checkpoints.some(
+        (item) => item.walletId === checkpoint.walletId && item.chainId === checkpoint.chainId,
+      ),
+  );
+  const persist = shouldPersistPoll({
+    walletCount: store.wallets.length,
+    newTransferCount: freshTransfers.length,
+    missingCheckpoint,
+    lastCheckpointSavedAt: latestCheckpointSavedAt(store.checkpoints, store.lastScanAt),
+  });
+
+  let inserted: TransferEvent[] = [];
+  if (persist) {
+    const savedAt = new Date().toISOString();
+    await updateStore((data) => {
+      const existing = new Set(data.transfers.map((item) => item.id));
+      inserted = freshTransfers.filter((item) => !existing.has(item.id));
+      const nextCheckpoints = [...data.checkpoints];
+      for (const checkpoint of checkpoints) {
+        const index = nextCheckpoints.findIndex(
+          (item) => item.walletId === checkpoint.walletId && item.chainId === checkpoint.chainId,
+        );
+        const stamped = { ...checkpoint, updatedAt: savedAt };
+        if (index >= 0) nextCheckpoints[index] = stamped;
+        else nextCheckpoints.push(stamped);
+      }
+      return {
+        ...data,
+        transfers: [...inserted, ...data.transfers].slice(0, 200),
+        checkpoints: nextCheckpoints,
+        lastScanAt: savedAt,
+      };
+    });
+  }
+
   try {
     await notifyTransfers(inserted);
   } catch (error) {

@@ -104,7 +104,14 @@ export default function WalletsPage() {
         </form>
         {error ? <p className="mt-3 text-sm text-red-300">{error}</p> : null}
         <p className="mt-3 text-xs text-[#8aa0b5]">
-          Shared store: {backend === "redis" ? "Upstash Redis / Vercel KV" : "local JSON (.data/store.json)"}
+          Shared store:{" "}
+          {backend === "redis"
+            ? "Upstash Redis / Vercel KV"
+            : backend === "json"
+              ? "local JSON (.data/store.json)"
+              : error
+                ? "unavailable"
+                : "checking…"}
         </p>
       </section>
 

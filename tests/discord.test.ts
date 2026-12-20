@@ -60,6 +60,23 @@ describe("Discord slash command handlers", () => {
     expect(result.toLowerCase()).toMatch(/evm|address|invalid/);
   });
 
+  it("returns a friendly quota message when Redis rejects /wallets", async () => {
+    setStoreForTests({
+      read: async () => {
+        throw new Error(
+          'ERR This database has reached current Fixed plan limits. Please upgrade manually or enable auto upgrade on Upstash Console, command was: [["get","wallet-watch:store"]]',
+        );
+      },
+      write: async () => undefined,
+      update: async () => {
+        throw new Error("unused");
+      },
+    });
+    const result = await handleSlashCommand({ type: 2, data: { name: "wallets" } });
+    expect(result).toMatch(/free plan limit/i);
+    expect(result).not.toMatch(/command was/i);
+  });
+
   it("reports a missing wallet for /balances", async () => {
     await addWallet("vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg", "Sol");
     const result = await handleSlashCommand({

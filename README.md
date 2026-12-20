@@ -115,6 +115,8 @@ On Vercel Pro you can change the `vercel.json` cron to `* * * * *` if you prefer
 
 The first poll for a wallet/chain writes a checkpoint and does not backfill historical transfers. Later polls record new native, ERC-20, and SPL movements, including unverified tokens.
 
+Idle 1-minute polling is sized for the Upstash Redis Free plan (500,000 commands/month). Each poll does one `GET` of `wallet-watch:store`. It writes only when a new transfer is found, a checkpoint is missing, or the last checkpoint save is older than 15 minutes. RPC health stays in memory and is not written back to Redis. With no new transfers, that is about 1,920 Redis commands/day (about 57,600/month). Reads such as `GET /api/wallets` and Discord `/wallets` use one `GET` with no lock. If Redis returns a plan or quota error, the dashboard and slash commands show a short explanation instead of the raw Upstash command dump.
+
 ## Dashboard pages
 
 - **Wallets** — add, edit, and remove watch-only addresses

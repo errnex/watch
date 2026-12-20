@@ -1,5 +1,6 @@
 import { ALL_CHAIN_IDS, CHAINS } from "@/lib/chains";
 import { getChainHealth, probeChain } from "@/lib/rpc/failover";
+import { friendlyStoreError, storeErrorStatus } from "@/lib/store/errors";
 import { readStore, updateChainConfig } from "@/lib/store";
 import type { ChainId } from "@/lib/types";
 
@@ -22,8 +23,8 @@ export async function GET() {
     return Response.json({ chains });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Could not load RPC settings." },
-      { status: 500 },
+      { error: friendlyStoreError(error, "Could not load RPC settings.") },
+      { status: storeErrorStatus(error) },
     );
   }
 }
@@ -68,8 +69,8 @@ export async function POST(request: Request) {
     return Response.json({ error: "Unknown action." }, { status: 400 });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "RPC update failed." },
-      { status: 400 },
+      { error: friendlyStoreError(error, "RPC update failed.") },
+      { status: storeErrorStatus(error, 400) },
     );
   }
 }

@@ -22,9 +22,11 @@ export interface KeyValueStore {
 }
 
 let overrideStore: KeyValueStore | null = null;
+let rememberedChainConfigs: StoreData["chainConfigs"] | null = null;
 
 export function setStoreForTests(store: KeyValueStore | null): void {
   overrideStore = store;
+  rememberedChainConfigs = null;
 }
 
 export function createStore(): KeyValueStore {
@@ -39,13 +41,25 @@ export function storeBackendName(): "redis" | "json" {
 }
 
 export async function readStore(): Promise<StoreData> {
-  return createStore().read();
+  const data = await createStore().read();
+  rememberChainConfigs(data.chainConfigs);
+  return data;
+}
+
+export function rememberChainConfigs(configs: StoreData["chainConfigs"]): void {
+  rememberedChainConfigs = configs;
+}
+
+export function getRememberedChainConfigs(): StoreData["chainConfigs"] | null {
+  return rememberedChainConfigs;
 }
 
 export async function updateStore(
   mutator: (data: StoreData) => StoreData | Promise<StoreData>,
 ): Promise<StoreData> {
-  return createStore().update(mutator);
+  const next = await createStore().update(mutator);
+  rememberChainConfigs(next.chainConfigs);
+  return next;
 }
 
 export async function listWallets(): Promise<Wallet[]> {
@@ -160,7 +174,7 @@ export async function appendTransfers(events: TransferEvent[]): Promise<Transfer
   await updateStore((data) => {
     const seen = new Set(data.transfers.map((item) => item.id));
     inserted = events.filter((item) => !seen.has(item.id));
-    const transfers = [...inserted, ...data.transfers].slice(0, 1000);
+    const transfers = [...inserted, ...data.transfers].slice(0, 200);
     return { ...data, transfers };
   });
   return inserted;
@@ -182,7 +196,8 @@ export async function upsertCheckpoints(checkpoints: Checkpoint[]): Promise<void
 }
 
 export async function saveRpcHealth(health: RpcEndpointHealth[]): Promise<void> {
-  await updateStore((data) => ({ ...data, rpcHealth: health }));
+  void health;
+  // RPC health stays in process memory. Persisting it would burn the Upstash command quota.
 }
 
 export async function updateChainConfig(

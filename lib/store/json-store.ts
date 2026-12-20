@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { emptyStore, normalizeStore } from "./defaults";
+import { compactStore, emptyStore, normalizeStore } from "./defaults";
 import type { StoreData } from "../types";
 
 const locks = new Map<string, Promise<void>>();
@@ -50,7 +50,7 @@ export class JsonStore {
 
   async write(data: StoreData): Promise<void> {
     await mkdir(path.dirname(this.filePath), { recursive: true });
-    await writeFile(this.filePath, JSON.stringify(data, null, 2), "utf8");
+    await writeFile(this.filePath, JSON.stringify(compactStore(normalizeStore(data)), null, 2), "utf8");
   }
 
   async update(mutator: (data: StoreData) => StoreData | Promise<StoreData>): Promise<StoreData> {

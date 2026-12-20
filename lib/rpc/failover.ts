@@ -1,7 +1,7 @@
 import { CHAINS } from "../chains";
 import { fetchWithTimeout } from "../http";
-import { readStore, saveRpcHealth } from "../store";
-import type { ChainId, RpcEndpointHealth } from "../types";
+import { getRememberedChainConfigs, readStore } from "../store";
+import type { ChainId, ChainRpcConfig, RpcEndpointHealth } from "../types";
 import {
   DEFAULT_TIMEOUT_MS,
   emptyHealth,
@@ -33,7 +33,6 @@ interface FailoverOptions {
 
 const memoryHealth = new Map<string, RpcEndpointHealth>();
 const topicLogUnsupported = new Set<string>();
-let storeCache: { expires: number; data: Awaited<ReturnType<typeof readStore>> } | null = null;
 
 function healthKey(chainId: ChainId, url: string): string {
   return `${chainId}::${url}`;
@@ -42,36 +41,21 @@ function healthKey(chainId: ChainId, url: string): string {
 export function resetRpcHealthForTests(): void {
   memoryHealth.clear();
   topicLogUnsupported.clear();
-  storeCache = null;
 }
 
-async function readStoreCached() {
-  if (storeCache && storeCache.expires > Date.now()) return storeCache.data;
-  const data = await readStore();
-  storeCache = { expires: Date.now() + 2500, data };
-  return data;
+async function chainConfigs(): Promise<ChainRpcConfig[]> {
+  const remembered = getRememberedChainConfigs();
+  if (remembered) return remembered;
+  return (await readStore()).chainConfigs;
 }
 
 export async function flushRpcHealth(): Promise<void> {
-  if (memoryHealth.size === 0) return;
-  try {
-    const store = await readStore();
-    const merged = new Map(
-      store.rpcHealth.map((item) => [healthKey(item.chainId, item.url), item]),
-    );
-    for (const health of memoryHealth.values()) {
-      merged.set(healthKey(health.chainId, health.url), health);
-    }
-    await saveRpcHealth([...merged.values()]);
-    storeCache = null;
-  } catch {
-    // Health persistence is best-effort; in-memory failover still works.
-  }
+  // RPC health, latency, failures, and cooldowns stay in process memory.
 }
 
 export async function listRpcUrls(chainId: ChainId): Promise<{ url: string; custom: boolean }[]> {
-  const store = await readStoreCached();
-  const config = store.chainConfigs.find((item) => item.chainId === chainId);
+  const configs = await chainConfigs();
+  const config = configs.find((item) => item.chainId === chainId);
   const defaults = CHAINS[chainId].defaultRpcs.map((url) => ({ url, custom: false }));
   const custom = (config?.customRpcs ?? []).map((url) => ({ url, custom: true }));
   const seen = new Set<string>();
@@ -84,13 +68,8 @@ export async function listRpcUrls(chainId: ChainId): Promise<{ url: string; cust
 
 export async function getChainHealth(chainId: ChainId): Promise<RpcEndpointHealth[]> {
   const urls = await listRpcUrls(chainId);
-  const store = await readStoreCached();
   return urls.map(({ url, custom }) => {
-    const cached = memoryHealth.get(healthKey(chainId, url));
-    const persisted = store.rpcHealth.find(
-      (item) => item.chainId === chainId && item.url === url,
-    );
-    return cached ?? persisted ?? emptyHealth(chainId, url, custom);
+    return memoryHealth.get(healthKey(chainId, url)) ?? emptyHealth(chainId, url, custom);
   });
 }
 
@@ -103,7 +82,6 @@ export async function rpcCall<T>(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const persist = options.persist ?? false;
   const endpoints = await getChainHealth(chainId);
   if (endpoints.length === 0) {
     throw new Error(`No RPC endpoints configured for ${chainId}.`);
@@ -129,7 +107,7 @@ export async function rpcCall<T>(
         fetchImpl,
       );
       const latency = Math.max(0, now() - started);
-      await recordHealth(markSuccess(endpoint, latency, now()), persist);
+      recordHealth(markSuccess(endpoint, latency, now()));
       return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -138,7 +116,7 @@ export async function rpcCall<T>(
         topicLogUnsupported.add(healthKey(chainId, endpoint.url));
       }
       if (isEndpointFailure(message)) {
-        await recordHealth(markFailure(endpoint, message, now()), persist);
+        recordHealth(markFailure(endpoint, message, now()));
       }
     }
   }
@@ -155,19 +133,17 @@ export async function probeChain(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const persist = options.persist ?? true;
 
   for (const endpoint of endpoints) {
     const started = now();
     try {
       await invokeRpc(endpoint.url, method, [], timeoutMs, fetchImpl);
-      await recordHealth(markSuccess(endpoint, Math.max(0, now() - started), now()), false);
+      recordHealth(markSuccess(endpoint, Math.max(0, now() - started), now()));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await recordHealth(markFailure(endpoint, message, now()), false);
+      recordHealth(markFailure(endpoint, message, now()));
     }
   }
-  if (persist) await flushRpcHealth();
   return getChainHealth(chainId);
 }
 
@@ -235,8 +211,6 @@ function isEndpointFailure(message: string): boolean {
   );
 }
 
-async function recordHealth(health: RpcEndpointHealth, persist: boolean): Promise<void> {
+function recordHealth(health: RpcEndpointHealth): void {
   memoryHealth.set(healthKey(health.chainId, health.url), health);
-  if (!persist) return;
-  await flushRpcHealth();
 }

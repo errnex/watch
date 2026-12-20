@@ -1,3 +1,4 @@
+import { friendlyStoreError, storeErrorStatus } from "@/lib/store/errors";
 import { addWallet, listWallets, readStore, storeBackendName } from "@/lib/store";
 
 export async function GET() {
@@ -10,8 +11,8 @@ export async function GET() {
     });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Could not load wallets." },
-      { status: 500 },
+      { error: friendlyStoreError(error, "Could not load wallets.") },
+      { status: storeErrorStatus(error) },
     );
   }
 }
@@ -23,16 +24,20 @@ export async function POST(request: Request) {
     return Response.json({ wallet }, { status: 201 });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Could not add wallet." },
-      { status: 400 },
+      { error: friendlyStoreError(error, "Could not add wallet.") },
+      { status: storeErrorStatus(error, 400) },
     );
   }
 }
 
 export async function HEAD() {
-  const wallets = await listWallets();
-  return new Response(null, {
-    status: 200,
-    headers: { "x-wallet-count": String(wallets.length) },
-  });
+  try {
+    const wallets = await listWallets();
+    return new Response(null, {
+      status: 200,
+      headers: { "x-wallet-count": String(wallets.length) },
+    });
+  } catch (error) {
+    return new Response(null, { status: storeErrorStatus(error) });
+  }
 }

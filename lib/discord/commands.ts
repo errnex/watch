@@ -1,10 +1,10 @@
 import { ALL_CHAIN_IDS, CHAINS, shortAddress } from "../chains";
 import { scanWalletApprovals } from "../approvals/scan";
 import { getChainHealth } from "../rpc/failover";
+import { friendlyStoreError } from "../store/errors";
 import {
   addWallet,
   findWallet,
-  listWallets,
   readStore,
   removeWallet,
 } from "../store";
@@ -89,6 +89,14 @@ export interface DiscordInteraction {
 }
 
 export async function handleSlashCommand(interaction: DiscordInteraction): Promise<string> {
+  try {
+    return await dispatchSlashCommand(interaction);
+  } catch (error) {
+    return friendlyStoreError(error, "Wallet Watch could not complete that command.");
+  }
+}
+
+async function dispatchSlashCommand(interaction: DiscordInteraction): Promise<string> {
   const name = interaction.data?.name;
   const options = interaction.data?.options ?? [];
   const value = (optionName: string) =>
@@ -113,7 +121,7 @@ export async function handleSlashCommand(interaction: DiscordInteraction): Promi
 }
 
 async function commandWallets(): Promise<string> {
-  const wallets = await listWallets();
+  const wallets = (await readStore()).wallets;
   if (wallets.length === 0) return "No wallets are being tracked yet.";
   return wallets
     .map(
@@ -128,7 +136,7 @@ async function commandAdd(address: string, label?: string): Promise<string> {
     const wallet = await addWallet(address, label);
     return `Added **${wallet.label}** (${wallet.kind.toUpperCase()}) \`${wallet.address}\`.`;
   } catch (error) {
-    return error instanceof Error ? error.message : "Could not add wallet.";
+    return friendlyStoreError(error, "Could not add wallet.");
   }
 }
 
@@ -137,15 +145,15 @@ async function commandRemove(target: string): Promise<string> {
     const wallet = await removeWallet(target);
     return `Removed **${wallet.label}** \`${wallet.address}\`.`;
   } catch (error) {
-    return error instanceof Error ? error.message : "Could not remove wallet.";
+    return friendlyStoreError(error, "Could not remove wallet.");
   }
 }
 
 async function commandBalances(target: string): Promise<string> {
-  const wallets = await listWallets();
-  const wallet = findWallet(wallets, target);
+  const store = await readStore();
+  const wallet = findWallet(store.wallets, target);
   if (!wallet) return "Wallet not found.";
-  const tokens = await scanWalletTokens(wallet);
+  const tokens = await scanWalletTokens(wallet, store.chainConfigs, undefined, store.tokens);
   const suspicious = tokens.filter((token) => token.status === "SUSPICIOUS / SCAM").length;
   const lines = tokens
     .slice(0, 12)
@@ -161,10 +169,10 @@ async function commandBalances(target: string): Promise<string> {
 }
 
 async function commandApprovals(target: string): Promise<string> {
-  const wallets = await listWallets();
-  const wallet = findWallet(wallets, target);
+  const store = await readStore();
+  const wallet = findWallet(store.wallets, target);
   if (!wallet) return "Wallet not found.";
-  const approvals = await scanWalletApprovals(wallet);
+  const approvals = await scanWalletApprovals(wallet, store.chainConfigs, undefined, store.tokens);
   if (approvals.length === 0) {
     return `No active on-chain approvals found for **${wallet.label}**. Browser dApp Connect state is not visible on-chain.`;
   }

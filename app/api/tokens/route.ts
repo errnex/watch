@@ -1,3 +1,4 @@
+import { friendlyStoreError, storeErrorStatus } from "@/lib/store/errors";
 import { readStore } from "@/lib/store";
 import { scanAllTokens } from "@/lib/tokens/scan";
 import type { TokenStatus } from "@/lib/types";
@@ -19,12 +20,12 @@ export async function GET(request: Request) {
     return Response.json({
       tokens: filtered,
       counts: countByStatus(tokens.map((token) => token.status)),
-      lastScanAt: (await readStore()).lastScanAt,
+      lastScanAt: store.lastScanAt,
     });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Could not load tokens." },
-      { status: 500 },
+      { error: friendlyStoreError(error, "Could not load tokens.") },
+      { status: storeErrorStatus(error) },
     );
   }
 }

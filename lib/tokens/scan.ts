@@ -1,5 +1,4 @@
 import { deadlineIn, isExpired, mapLimit, withTimeout } from "../async";
-import { flushRpcHealth } from "../rpc/failover";
 import { CHAINS, EVM_CHAIN_IDS, TRANSFER_TOPIC, padTopicAddress } from "../chains";
 import { evmBlockNumber, evmGetBalance, evmGetLogsChunked, erc20Balance, erc20Metadata } from "../evm";
 import { formatUnits } from "../format";
@@ -21,7 +20,6 @@ export async function scanAllTokens(budgetMs = 35_000): Promise<TokenHolding[]> 
     );
     const holdings = nested.flat();
     await saveTokens(holdings);
-    await flushRpcHealth();
     return holdings;
   })().finally(() => {
     scanLock = null;
@@ -66,7 +64,7 @@ export async function scanWalletTokens(
       if (isExpired(deadline)) return previous.length ? previous : [errorHolding(wallet, chainId, new Error("Scan budget exhausted"))];
       try {
         return await withTimeout(
-          scanEvmWallet(wallet, chainId),
+          scanEvmWallet(wallet, chainId, previous),
           12_000,
           previous.length ? previous : [errorHolding(wallet, chainId, new Error("Chain scan timed out"))],
         );
@@ -80,7 +78,11 @@ export async function scanWalletTokens(
     .filter((item) => item.rawBalance !== "0" || item.kind === "native");
 }
 
-async function scanEvmWallet(wallet: Wallet, chainId: EvmChainId): Promise<TokenHolding[]> {
+async function scanEvmWallet(
+  wallet: Wallet,
+  chainId: EvmChainId,
+  previousTokens: TokenHolding[] = [],
+): Promise<TokenHolding[]> {
   const chain = CHAINS[chainId];
   const now = new Date().toISOString();
   const native = await evmGetBalance(chainId, wallet.address);
@@ -106,12 +108,7 @@ async function scanEvmWallet(wallet: Wallet, chainId: EvmChainId): Promise<Token
   ];
 
   const discovered = new Map<string, { symbol: string; name: string; decimals: number; raw?: string }>();
-  const previous = (await readStore()).tokens.filter(
-    (token) =>
-      token.walletId === wallet.id &&
-      token.chainId === chainId &&
-      token.kind === "erc20",
-  );
+  const previous = previousTokens.filter((token) => token.kind === "erc20");
   for (const token of previous) {
     discovered.set(token.contractOrMint.toLowerCase(), {
       symbol: token.symbol,

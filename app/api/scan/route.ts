@@ -1,4 +1,5 @@
 import { runFullScan } from "@/lib/scan";
+import { friendlyStoreError, storeErrorStatus } from "@/lib/store/errors";
 
 export const maxDuration = 60;
 
@@ -8,8 +9,8 @@ export async function POST() {
     return Response.json(result);
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Scan failed." },
-      { status: 500 },
+      { error: friendlyStoreError(error, "Scan failed.") },
+      { status: storeErrorStatus(error) },
     );
   }
 }

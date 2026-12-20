@@ -1,4 +1,5 @@
 import { scanAllApprovals } from "@/lib/approvals/scan";
+import { friendlyStoreError, storeErrorStatus } from "@/lib/store/errors";
 import { readStore } from "@/lib/store";
 
 export const maxDuration = 60;
@@ -13,8 +14,8 @@ export async function GET(request: Request) {
     return Response.json({ approvals });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Could not load approvals." },
-      { status: 500 },
+      { error: friendlyStoreError(error, "Could not load approvals.") },
+      { status: storeErrorStatus(error) },
     );
   }
 }

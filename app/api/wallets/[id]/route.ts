@@ -1,3 +1,4 @@
+import { friendlyStoreError, storeErrorStatus } from "@/lib/store/errors";
 import { removeWallet, updateWallet } from "@/lib/store";
 
 export async function PATCH(
@@ -11,8 +12,8 @@ export async function PATCH(
     return Response.json({ wallet });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Could not update wallet." },
-      { status: 400 },
+      { error: friendlyStoreError(error, "Could not update wallet.") },
+      { status: storeErrorStatus(error, 400) },
     );
   }
 }
@@ -27,8 +28,8 @@ export async function DELETE(
     return Response.json({ wallet });
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Could not remove wallet." },
-      { status: 400 },
+      { error: friendlyStoreError(error, "Could not remove wallet.") },
+      { status: storeErrorStatus(error, 400) },
     );
   }
 }

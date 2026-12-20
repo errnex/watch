@@ -1,3 +1,4 @@
+import { friendlyStoreError, storeErrorStatus } from "@/lib/store/errors";
 import { pollTransfers } from "@/lib/transfers/poll";
 
 export const maxDuration = 60;
@@ -19,8 +20,8 @@ async function handle(request: Request) {
     return Response.json(result);
   } catch (error) {
     return Response.json(
-      { error: error instanceof Error ? error.message : "Poll failed." },
-      { status: 500 },
+      { error: friendlyStoreError(error, "Poll failed.") },
+      { status: storeErrorStatus(error) },
     );
   }
 }
