@@ -40,10 +40,10 @@ export const CHAINS: Record<ChainId, ChainDefinition> = {
     explorerToken: (address) => `https://etherscan.io/token/${address}`,
     defaultRpcs: [
       "https://ethereum-rpc.publicnode.com",
+      "https://rpc.mevblocker.io",
+      "https://cloudflare-eth.com",
       "https://1rpc.io/eth",
       "https://rpc.flashbots.net",
-      "https://rpc.mevblocker.io",
-      "https://eth-mainnet.public.blastapi.io",
     ],
   },
   base: {
@@ -59,9 +59,9 @@ export const CHAINS: Record<ChainId, ChainDefinition> = {
     explorerToken: (address) => `https://basescan.org/token/${address}`,
     defaultRpcs: [
       "https://base-rpc.publicnode.com",
+      "https://base.gateway.tenderly.co",
       "https://mainnet.base.org",
       "https://1rpc.io/base",
-      "https://base-mainnet.public.blastapi.io",
     ],
   },
   arbitrum: {
@@ -79,7 +79,6 @@ export const CHAINS: Record<ChainId, ChainDefinition> = {
       "https://arbitrum-one-rpc.publicnode.com",
       "https://arb1.arbitrum.io/rpc",
       "https://1rpc.io/arb",
-      "https://arbitrum-one.public.blastapi.io",
     ],
   },
   optimism: {
@@ -98,6 +97,7 @@ export const CHAINS: Record<ChainId, ChainDefinition> = {
     defaultRpcs: [
       "https://optimism-rpc.publicnode.com",
       "https://mainnet.optimism.io",
+      "https://optimism.gateway.tenderly.co",
       "https://1rpc.io/op",
     ],
   },
@@ -114,10 +114,9 @@ export const CHAINS: Record<ChainId, ChainDefinition> = {
     explorerToken: (address) => `https://bscscan.com/token/${address}`,
     defaultRpcs: [
       "https://bsc-rpc.publicnode.com",
+      "https://bsc-dataseed.bnbchain.org",
       "https://bsc-dataseed.binance.org",
-      "https://bsc-dataseed1.binance.org",
       "https://1rpc.io/bnb",
-      "https://bsc-mainnet.public.blastapi.io",
     ],
   },
   polygon: {
@@ -133,6 +132,7 @@ export const CHAINS: Record<ChainId, ChainDefinition> = {
     explorerToken: (address) => `https://polygonscan.com/token/${address}`,
     defaultRpcs: [
       "https://polygon-bor-rpc.publicnode.com",
+      "https://polygon.gateway.tenderly.co",
       "https://1rpc.io/matic",
     ],
   },
@@ -149,6 +149,7 @@ export const CHAINS: Record<ChainId, ChainDefinition> = {
     explorerToken: (address) => `https://snowtrace.io/token/${address}`,
     defaultRpcs: [
       "https://avalanche-c-chain-rpc.publicnode.com",
+      "https://avalanche.gateway.tenderly.co",
       "https://api.avax.network/ext/bc/C/rpc",
       "https://1rpc.io/avax/c",
     ],

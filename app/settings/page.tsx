@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { HealthBadge } from "@/components/StatusBadge";
+import { readApiJson } from "@/lib/api-client";
 import type { ChainId, RpcEndpointHealth } from "@/lib/types";
 
 interface ChainRpcView {
@@ -19,19 +20,19 @@ export default function SettingsPage() {
 
   async function load() {
     const response = await fetch("/api/rpc");
-    const data = await response.json();
+    const data = await readApiJson<{ chains?: ChainRpcView[] }>(response);
     setChains(data.chains ?? []);
   }
 
   useEffect(() => {
     let cancelled = false;
     fetch("/api/rpc")
-      .then((response) => response.json())
+      .then((response) => readApiJson<{ chains?: ChainRpcView[] }>(response))
       .then((data) => {
         if (!cancelled) setChains(data.chains ?? []);
       })
-      .catch(() => {
-        if (!cancelled) setMessage("Could not load RPC health");
+      .catch((err: unknown) => {
+        if (!cancelled) setMessage(err instanceof Error ? err.message : "Could not load RPC health");
       });
     return () => {
       cancelled = true;
@@ -45,9 +46,10 @@ export default function SettingsPage() {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-    const data = await response.json();
-    if (!response.ok) {
-      setMessage(data.error || "Request failed");
+    try {
+      await readApiJson(response);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Request failed");
       return;
     }
     await load();

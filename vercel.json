@@ -5,5 +5,13 @@
       "path": "/api/cron/poll",
       "schedule": "0 6 * * *"
     }
-  ]
+  ],
+  "functions": {
+    "app/api/approvals/route.ts": { "maxDuration": 60 },
+    "app/api/tokens/route.ts": { "maxDuration": 60 },
+    "app/api/scan/route.ts": { "maxDuration": 60 },
+    "app/api/cron/poll/route.ts": { "maxDuration": 60 },
+    "app/api/rpc/health/route.ts": { "maxDuration": 60 },
+    "app/api/rpc/route.ts": { "maxDuration": 60 }
+  }
 }

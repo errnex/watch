@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { TokenBadge } from "@/components/StatusBadge";
+import { readApiJson } from "@/lib/api-client";
 import { CHAINS, shortAddress } from "@/lib/chains";
 import type { TokenHolding } from "@/lib/types";
 
@@ -21,8 +22,7 @@ export default function TokensPage() {
       const response = await fetch(
         `/api/tokens?filter=${nextFilter}${refresh ? "&refresh=1" : ""}`,
       );
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load tokens");
+      const data = await readApiJson<{ tokens?: TokenHolding[] }>(response);
       setTokens(data.tokens ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load tokens");
@@ -36,15 +36,14 @@ export default function TokensPage() {
     async function boot() {
       try {
         const cached = await fetch("/api/tokens?filter=all");
-        const cachedData = await cached.json();
+        const cachedData = await readApiJson<{ tokens?: TokenHolding[] }>(cached);
         if (!cancelled && (cachedData.tokens?.length ?? 0) > 0) {
-          setTokens(cachedData.tokens);
+          setTokens(cachedData.tokens ?? []);
           setLoading(false);
         }
         if (!cancelled) setRefreshing(true);
         const fresh = await fetch("/api/tokens?filter=all&refresh=1");
-        const freshData = await fresh.json();
-        if (!fresh.ok) throw new Error(freshData.error || "Could not refresh tokens");
+        const freshData = await readApiJson<{ tokens?: TokenHolding[] }>(fresh);
         if (!cancelled) setTokens(freshData.tokens ?? []);
       } catch (err) {
         if (!cancelled) {

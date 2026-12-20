@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { TokenBadge } from "@/components/StatusBadge";
 import { shortAddress } from "@/lib/chains";
+import { readApiJson } from "@/lib/api-client";
 import { formatTimestamp } from "@/lib/format";
 import type { TransferEvent } from "@/lib/types";
 
@@ -13,11 +14,17 @@ export default function ActivityPage() {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      const response = await fetch("/api/activity");
-      const data = await response.json();
-      if (cancelled) return;
-      setTransfers(data.transfers ?? []);
-      setLastScanAt(data.lastScanAt ?? null);
+      try {
+        const response = await fetch("/api/activity");
+        const data = await readApiJson<{ transfers?: TransferEvent[]; lastScanAt?: string | null }>(
+          response,
+        );
+        if (cancelled) return;
+        setTransfers(data.transfers ?? []);
+        setLastScanAt(data.lastScanAt ?? null);
+      } catch {
+        if (!cancelled) setTransfers([]);
+      }
     }
     void load();
     const timer = setInterval(() => void load(), 15000);

@@ -1,3 +1,4 @@
+import { deadlineIn, isExpired, mapLimit, withTimeout } from "../async";
 import {
   APPROVAL_FOR_ALL_TOPIC,
   APPROVAL_TOPIC,
@@ -17,25 +18,47 @@ import {
 } from "../evm";
 import { isUnlimitedAllowance } from "../format";
 import { assessSpender } from "../risk";
+import { flushRpcHealth } from "../rpc/failover";
 import { solanaTokenAccounts } from "../solana";
 import { readStore, saveApprovals } from "../store";
 import type { ApprovalRecord, ChainId, EvmChainId, RiskSeverity, Wallet } from "../types";
+import { COMMON_SPENDERS } from "./spenders";
 
-export async function scanAllApprovals(): Promise<ApprovalRecord[]> {
+const APPROVAL_SCAN_BUDGET_MS = 40_000;
+const CHAIN_SCAN_BUDGET_MS = 18_000;
+const LOOKBACK_BLOCKS: Record<EvmChainId, bigint> = {
+  ethereum: 20_000n,
+  base: 30_000n,
+  arbitrum: 40_000n,
+  optimism: 30_000n,
+  bsc: 30_000n,
+  polygon: 30_000n,
+  avalanche: 20_000n,
+};
+
+const spenderRiskCache = new Map<string, Promise<{ malicious: boolean; notes: string[] }>>();
+
+export async function scanAllApprovals(budgetMs = APPROVAL_SCAN_BUDGET_MS): Promise<ApprovalRecord[]> {
+  const deadline = deadlineIn(budgetMs);
   const store = await readStore();
-  const approvals: ApprovalRecord[] = [];
-  for (const wallet of store.wallets) {
-    approvals.push(...(await scanWalletApprovals(wallet, store.chainConfigs)));
-  }
+  const nested = await mapLimit(store.wallets, 2, (wallet) =>
+    scanWalletApprovals(wallet, store.chainConfigs, deadline, store.tokens),
+  );
+  const approvals = nested.flat();
   await saveApprovals(approvals);
+  await flushRpcHealth();
   return approvals;
 }
 
 export async function scanWalletApprovals(
   wallet: Wallet,
   chainConfigs?: { chainId: ChainId; enabled: boolean }[],
+  deadline = deadlineIn(CHAIN_SCAN_BUDGET_MS * 2),
+  tokens = undefined as { walletId: string; chainId: ChainId; kind: string; contractOrMint: string; symbol: string }[] | undefined,
 ): Promise<ApprovalRecord[]> {
-  const configs = chainConfigs ?? (await readStore()).chainConfigs;
+  const store = chainConfigs && tokens ? null : await readStore();
+  const configs = chainConfigs ?? store!.chainConfigs;
+  const holdings = tokens ?? store!.tokens;
   const enabled = new Set(
     configs.filter((item) => item.enabled).map((item) => item.chainId),
   );
@@ -43,10 +66,13 @@ export async function scanWalletApprovals(
     if (!enabled.has("solana")) return [];
     return scanSolanaDelegates(wallet);
   }
+
   const nested = await Promise.all(
     EVM_CHAIN_IDS.filter((chainId) => enabled.has(chainId)).map(async (chainId) => {
+      if (isExpired(deadline)) return [];
       try {
-        return await scanEvmApprovals(wallet, chainId);
+        const chainDeadline = Math.min(deadline, Date.now() + CHAIN_SCAN_BUDGET_MS);
+        return await scanEvmApprovals(wallet, chainId, chainDeadline, holdings);
       } catch {
         return [];
       }
@@ -58,101 +84,183 @@ export async function scanWalletApprovals(
 async function scanEvmApprovals(
   wallet: Wallet,
   chainId: EvmChainId,
+  deadline: number,
+  holdings: { walletId: string; chainId: ChainId; kind: string; contractOrMint: string; symbol: string }[],
 ): Promise<ApprovalRecord[]> {
   const chain = CHAINS[chainId];
   const latest = await evmBlockNumber(chainId);
-  const lookback = latest > 8_000n ? latest - 8_000n : 0n;
+  const lookback = LOOKBACK_BLOCKS[chainId];
+  const fromBlock = latest > lookback ? latest - lookback : 0n;
   const ownerTopic = padTopicAddress(wallet.address);
-  const records: ApprovalRecord[] = [];
-  const seen = new Set<string>();
+  const heldTokens = holdings.filter(
+    (token) =>
+      token.walletId === wallet.id &&
+      token.chainId === chainId &&
+      token.kind === "erc20",
+  );
+  const candidates = new Map<string, { token: string; spender: string; kind: ApprovalRecord["kind"]; symbol?: string }>();
 
-  const erc20Logs = await evmGetLogsChunked(chainId, lookback, latest, [
-    APPROVAL_TOPIC,
-    ownerTopic,
-  ]);
-  for (const log of erc20Logs) {
-    if (log.topics.length < 3) continue;
-    const spender = topicToAddress(log.topics[2]);
-    const key = `${log.address.toLowerCase()}:${spender.toLowerCase()}:erc20`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    let allowance = 0n;
-    try {
-      allowance = await erc20Allowance(chainId, log.address, wallet.address, spender);
-    } catch {
-      continue;
+  const remember = (
+    token: string,
+    spender: string,
+    kind: ApprovalRecord["kind"],
+    symbol?: string,
+  ) => {
+    const key = `${token.toLowerCase()}:${spender.toLowerCase()}:${kind}`;
+    if (!candidates.has(key)) candidates.set(key, { token, spender, kind, symbol });
+  };
+
+  await mapLimit(heldTokens, 4, async (token) => {
+    if (isExpired(deadline)) return;
+    for (const spender of COMMON_SPENDERS[chainId]) {
+      if (isExpired(deadline)) return;
+      try {
+        const allowance = await erc20Allowance(chainId, token.contractOrMint, wallet.address, spender);
+        if (allowance > 0n) {
+          remember(
+            token.contractOrMint,
+            spender,
+            spender.toLowerCase() === PERMIT2_ADDRESS.toLowerCase() ? "permit2" : "erc20",
+            token.symbol,
+          );
+        }
+      } catch {
+        // Skip spenders that cannot be queried on this RPC.
+      }
     }
-    if (allowance === 0n) continue;
-    const meta = await erc20Metadata(chainId, log.address);
-    records.push(
-      await buildEvmApproval({
-        wallet,
-        chainId,
-        kind: log.address.toLowerCase() === PERMIT2_ADDRESS.toLowerCase() ? "permit2" : "erc20",
-        tokenAddress: log.address,
-        tokenSymbol: meta.symbol,
-        spender,
-        allowance: allowance.toString(),
-      }),
+  });
+
+  const logOptions = { deadline, initialSpan: 2_000n };
+  try {
+    const erc20Logs = await collectApprovalLogs(
+      chainId,
+      fromBlock,
+      latest,
+      [APPROVAL_TOPIC, ownerTopic],
+      heldTokens.map((token) => token.contractOrMint),
+      logOptions,
     );
+    for (const log of erc20Logs) {
+      if (log.topics.length < 3) continue;
+      remember(log.address, topicToAddress(log.topics[2]), "erc20");
+    }
+  } catch {
+    // Partial results from spender checks still count.
   }
 
-  const nftLogs = await evmGetLogsChunked(chainId, lookback, latest, [
-    APPROVAL_FOR_ALL_TOPIC,
-    ownerTopic,
-  ]);
-  for (const log of nftLogs) {
-    if (log.topics.length < 3) continue;
-    const operator = topicToAddress(log.topics[2]);
-    const key = `${log.address.toLowerCase()}:${operator.toLowerCase()}:nft`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const active = await isApprovedForAll(chainId, log.address, wallet.address, operator);
-    if (!active) continue;
-    records.push(
-      await buildEvmApproval({
-        wallet,
-        chainId,
-        kind: "erc721",
-        tokenAddress: log.address,
-        tokenSymbol: "NFT",
-        spender: operator,
-        allowance: "all",
-      }),
+  try {
+    const nftLogs = await collectApprovalLogs(
+      chainId,
+      fromBlock,
+      latest,
+      [APPROVAL_FOR_ALL_TOPIC, ownerTopic],
+      [],
+      logOptions,
     );
+    for (const log of nftLogs) {
+      if (log.topics.length < 3) continue;
+      remember(log.address, topicToAddress(log.topics[2]), "erc721", "NFT");
+    }
+  } catch {
+    // NFT logs are optional when a chain RPC rejects topic-only queries.
   }
 
   try {
     const permit2Logs = await evmGetLogsChunked(
       chainId,
-      lookback,
+      fromBlock,
       latest,
       [APPROVAL_TOPIC, ownerTopic],
       PERMIT2_ADDRESS,
+      logOptions,
     );
     for (const log of permit2Logs) {
       if (log.topics.length < 3) continue;
-      const spender = topicToAddress(log.topics[2]);
-      const key = `${PERMIT2_ADDRESS.toLowerCase()}:${spender.toLowerCase()}:permit2`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      records.push(
-        await buildEvmApproval({
-          wallet,
-          chainId,
-          kind: "permit2",
-          tokenAddress: PERMIT2_ADDRESS,
-          tokenSymbol: "Permit2",
-          spender,
-          allowance: "permit2",
-        }),
-      );
+      remember(PERMIT2_ADDRESS, topicToAddress(log.topics[2]), "permit2", "Permit2");
     }
   } catch {
     // Permit2 is not deployed on every chain.
   }
 
-  return records.map((record) => ({ ...record, chainName: chain.name }));
+  const records = await mapLimit([...candidates.values()], 6, async (candidate) => {
+    if (isExpired(deadline)) return null;
+    if (candidate.kind === "erc721") {
+      const active = await isApprovedForAll(
+        chainId,
+        candidate.token,
+        wallet.address,
+        candidate.spender,
+      );
+      if (!active) return null;
+      return buildEvmApproval({
+        wallet,
+        chainId,
+        kind: "erc721",
+        tokenAddress: candidate.token,
+        tokenSymbol: candidate.symbol || "NFT",
+        spender: candidate.spender,
+        allowance: "all",
+      });
+    }
+
+    let allowance = 0n;
+    try {
+      allowance = await erc20Allowance(
+        chainId,
+        candidate.token,
+        wallet.address,
+        candidate.spender,
+      );
+    } catch {
+      return null;
+    }
+    if (allowance === 0n) return null;
+    const meta =
+      candidate.symbol && candidate.symbol !== "UNKNOWN"
+        ? { symbol: candidate.symbol }
+        : await erc20Metadata(chainId, candidate.token);
+    return buildEvmApproval({
+      wallet,
+      chainId,
+      kind:
+        candidate.kind === "permit2" ||
+        candidate.token.toLowerCase() === PERMIT2_ADDRESS.toLowerCase()
+          ? "permit2"
+          : "erc20",
+      tokenAddress: candidate.token,
+      tokenSymbol: meta.symbol,
+      spender: candidate.spender,
+      allowance: candidate.kind === "permit2" ? "permit2" : allowance.toString(),
+    });
+  });
+
+  return records
+    .filter((record): record is ApprovalRecord => Boolean(record))
+    .map((record) => ({ ...record, chainName: chain.name }));
+}
+
+async function collectApprovalLogs(
+  chainId: EvmChainId,
+  fromBlock: bigint,
+  toBlock: bigint,
+  topics: (string | null)[],
+  tokenAddresses: string[],
+  options: { deadline?: number; initialSpan?: bigint },
+) {
+  try {
+    return await evmGetLogsChunked(chainId, fromBlock, toBlock, topics, undefined, options);
+  } catch {
+    if (tokenAddresses.length === 0) return [];
+    const nested = await mapLimit(tokenAddresses.slice(0, 12), 3, async (address) => {
+      if (isExpired(options.deadline)) return [];
+      try {
+        return await evmGetLogsChunked(chainId, fromBlock, toBlock, topics, address, options);
+      } catch {
+        return [];
+      }
+    });
+    return nested.flat();
+  }
 }
 
 async function buildEvmApproval(input: {
@@ -169,7 +277,7 @@ async function buildEvmApproval(input: {
     input.allowance === "all" ||
     input.allowance === "permit2" ||
     isUnlimitedAllowance(input.allowance);
-  const spenderRisk = await assessSpender(input.chainId, input.spender);
+  const spenderRisk = await cachedSpenderRisk(input.chainId, input.spender);
   const reasons: string[] = [];
   if (unlimited) reasons.push("Unlimited or collection-wide approval");
   reasons.push(...spenderRisk.notes);
@@ -197,6 +305,18 @@ async function buildEvmApproval(input: {
     revokeHint: "Open Revoke.cash, connect a wallet that can sign, and revoke this spender.",
     updatedAt: new Date().toISOString(),
   };
+}
+
+async function cachedSpenderRisk(chainId: EvmChainId, spender: string) {
+  const key = `${chainId}:${spender.toLowerCase()}`;
+  const cached = spenderRiskCache.get(key);
+  if (cached) return cached;
+  const pending = withTimeout(assessSpender(chainId, spender), 2500, {
+    malicious: false,
+    notes: ["Spender risk check timed out"],
+  });
+  spenderRiskCache.set(key, pending);
+  return pending;
 }
 
 async function scanSolanaDelegates(wallet: Wallet): Promise<ApprovalRecord[]> {

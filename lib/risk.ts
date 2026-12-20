@@ -86,7 +86,7 @@ export async function assessEvmToken(
     }
   }
 
-  return classify(notes, KNOWN_VERIFIED.has(lower));
+  return classifyTokenRisk(notes, KNOWN_VERIFIED.has(lower));
 }
 
 export async function assessSolanaMint(mint: string): Promise<TokenRisk> {
@@ -126,7 +126,7 @@ export async function assessSolanaMint(mint: string): Promise<TokenRisk> {
   }
 
   const jupiterVerified = notes.some((note) => note.includes("Jupiter verified"));
-  return classify(notes, verified || jupiterVerified);
+  return classifyTokenRisk(notes, verified || jupiterVerified);
 }
 
 export async function assessSpender(
@@ -138,9 +138,9 @@ export async function assessSpender(
   if (!goplusId) return { malicious: false, notes };
   try {
     const payload = await fetchJson<{ result?: Record<string, string> }>(
-      `https://api.gopluslabs.io/api/v1/approval_security/${goplusId}?contract_addresses=${spender}`,
+        `https://api.gopluslabs.io/api/v1/approval_security/${goplusId}?contract_addresses=${spender}`,
       {},
-      7000,
+      3500,
     );
     const info = payload.result ?? {};
     if (info.trust_list === "1") notes.push("GoPlus: trusted spender");
@@ -152,9 +152,9 @@ export async function assessSpender(
 
   try {
     const payload = await fetchJson<{ result?: Record<string, string> }>(
-      `https://api.gopluslabs.io/api/v1/address_security/${spender}?chain_id=${goplusId}`,
+        `https://api.gopluslabs.io/api/v1/address_security/${spender}?chain_id=${goplusId}`,
       {},
-      7000,
+      3500,
     );
     const info = payload.result ?? {};
     const flags = [
@@ -184,14 +184,17 @@ export async function assessSpender(
   return { malicious, notes };
 }
 
-function classify(notes: string[], verifiedHint: boolean): TokenRisk {
+export function classifyTokenRisk(notes: string[], verifiedHint: boolean): TokenRisk {
   const scam = notes.some((note) =>
     /honeypot|phishing|malicious|rugged|freeze authority|score 6|score 7|score 8|score 9|sell tax/i.test(
       note,
     ),
   );
   if (scam) return { status: "SUSPICIOUS / SCAM", notes };
-  if (verifiedHint || notes.some((note) => /verified|trust list/i.test(note))) {
+  const verifiedNote = notes.some((note) =>
+    /trust list|jupiter verified|listed as a widely used verified/i.test(note),
+  );
+  if (verifiedHint || verifiedNote) {
     return { status: "VERIFIED", notes };
   }
   return { status: "UNVERIFIED", notes: notes.length ? notes : ["No verification signal"] };

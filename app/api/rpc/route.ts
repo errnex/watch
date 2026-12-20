@@ -6,19 +6,26 @@ import type { ChainId } from "@/lib/types";
 export const maxDuration = 60;
 
 export async function GET() {
-  const store = await readStore();
-  const chains = [];
-  for (const chainId of ALL_CHAIN_IDS) {
-    const config = store.chainConfigs.find((item) => item.chainId === chainId);
-    chains.push({
-      chainId,
-      name: CHAINS[chainId].name,
-      enabled: config?.enabled !== false,
-      customRpcs: config?.customRpcs ?? [],
-      endpoints: await getChainHealth(chainId),
-    });
+  try {
+    const store = await readStore();
+    const chains = [];
+    for (const chainId of ALL_CHAIN_IDS) {
+      const config = store.chainConfigs.find((item) => item.chainId === chainId);
+      chains.push({
+        chainId,
+        name: CHAINS[chainId].name,
+        enabled: config?.enabled !== false,
+        customRpcs: config?.customRpcs ?? [],
+        endpoints: await getChainHealth(chainId),
+      });
+    }
+    return Response.json({ chains });
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : "Could not load RPC settings." },
+      { status: 500 },
+    );
   }
-  return Response.json({ chains });
 }
 
 export async function POST(request: Request) {

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { SeverityBadge } from "@/components/StatusBadge";
+import { readApiJson } from "@/lib/api-client";
 import { shortAddress } from "@/lib/chains";
 import type { ApprovalRecord } from "@/lib/types";
 
@@ -15,8 +16,7 @@ export default function ApprovalsPage() {
     setError("");
     try {
       const response = await fetch(`/api/approvals${refresh ? "?refresh=1" : ""}`);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load approvals");
+      const data = await readApiJson<{ approvals?: ApprovalRecord[] }>(response);
       setApprovals(data.approvals ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load approvals");
@@ -27,22 +27,26 @@ export default function ApprovalsPage() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/approvals?refresh=1")
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Could not load approvals");
-        return data;
-      })
-      .then((data) => {
-        if (cancelled) return;
-        setApprovals(data.approvals ?? []);
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Could not load approvals");
-        setLoading(false);
-      });
+    async function boot() {
+      try {
+        const cached = await fetch("/api/approvals");
+        const cachedData = await readApiJson<{ approvals?: ApprovalRecord[] }>(cached);
+        if (!cancelled && (cachedData.approvals?.length ?? 0) > 0) {
+          setApprovals(cachedData.approvals ?? []);
+          setLoading(false);
+        }
+        const fresh = await fetch("/api/approvals?refresh=1");
+        const freshData = await readApiJson<{ approvals?: ApprovalRecord[] }>(fresh);
+        if (!cancelled) setApprovals(freshData.approvals ?? []);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Could not load approvals");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void boot();
     return () => {
       cancelled = true;
     };

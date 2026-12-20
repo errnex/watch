@@ -32,6 +32,8 @@ interface FailoverOptions {
 }
 
 const memoryHealth = new Map<string, RpcEndpointHealth>();
+const topicLogUnsupported = new Set<string>();
+let storeCache: { expires: number; data: Awaited<ReturnType<typeof readStore>> } | null = null;
 
 function healthKey(chainId: ChainId, url: string): string {
   return `${chainId}::${url}`;
@@ -39,10 +41,36 @@ function healthKey(chainId: ChainId, url: string): string {
 
 export function resetRpcHealthForTests(): void {
   memoryHealth.clear();
+  topicLogUnsupported.clear();
+  storeCache = null;
+}
+
+async function readStoreCached() {
+  if (storeCache && storeCache.expires > Date.now()) return storeCache.data;
+  const data = await readStore();
+  storeCache = { expires: Date.now() + 2500, data };
+  return data;
+}
+
+export async function flushRpcHealth(): Promise<void> {
+  if (memoryHealth.size === 0) return;
+  try {
+    const store = await readStore();
+    const merged = new Map(
+      store.rpcHealth.map((item) => [healthKey(item.chainId, item.url), item]),
+    );
+    for (const health of memoryHealth.values()) {
+      merged.set(healthKey(health.chainId, health.url), health);
+    }
+    await saveRpcHealth([...merged.values()]);
+    storeCache = null;
+  } catch {
+    // Health persistence is best-effort; in-memory failover still works.
+  }
 }
 
 export async function listRpcUrls(chainId: ChainId): Promise<{ url: string; custom: boolean }[]> {
-  const store = await readStore();
+  const store = await readStoreCached();
   const config = store.chainConfigs.find((item) => item.chainId === chainId);
   const defaults = CHAINS[chainId].defaultRpcs.map((url) => ({ url, custom: false }));
   const custom = (config?.customRpcs ?? []).map((url) => ({ url, custom: true }));
@@ -56,7 +84,7 @@ export async function listRpcUrls(chainId: ChainId): Promise<{ url: string; cust
 
 export async function getChainHealth(chainId: ChainId): Promise<RpcEndpointHealth[]> {
   const urls = await listRpcUrls(chainId);
-  const store = await readStore();
+  const store = await readStoreCached();
   return urls.map(({ url, custom }) => {
     const cached = memoryHealth.get(healthKey(chainId, url));
     const persisted = store.rpcHealth.find(
@@ -75,16 +103,22 @@ export async function rpcCall<T>(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const persist = options.persist ?? true;
+  const persist = options.persist ?? false;
   const endpoints = await getChainHealth(chainId);
   if (endpoints.length === 0) {
     throw new Error(`No RPC endpoints configured for ${chainId}.`);
   }
 
-  const ordered = rankEndpoints(endpoints, now());
+  const topicOnlyLogs =
+    method === "eth_getLogs" &&
+    !(params[0] && typeof params[0] === "object" && "address" in (params[0] as Record<string, unknown>));
+  const ordered = rankEndpoints(endpoints, now()).filter((endpoint) =>
+    topicOnlyLogs ? !topicLogUnsupported.has(healthKey(chainId, endpoint.url)) : true,
+  );
+  const candidates = ordered.length > 0 ? ordered : rankEndpoints(endpoints, now());
   let lastError: Error | null = null;
 
-  for (const endpoint of ordered) {
+  for (const endpoint of candidates) {
     const started = now();
     try {
       const result = await invokeRpc<T>(
@@ -100,6 +134,9 @@ export async function rpcCall<T>(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       lastError = error instanceof Error ? error : new Error(message);
+      if (topicOnlyLogs && /specify an address|address in your request/i.test(message)) {
+        topicLogUnsupported.add(healthKey(chainId, endpoint.url));
+      }
       if (isEndpointFailure(message)) {
         await recordHealth(markFailure(endpoint, message, now()), persist);
       }
@@ -124,12 +161,13 @@ export async function probeChain(
     const started = now();
     try {
       await invokeRpc(endpoint.url, method, [], timeoutMs, fetchImpl);
-      await recordHealth(markSuccess(endpoint, Math.max(0, now() - started), now()), persist);
+      await recordHealth(markSuccess(endpoint, Math.max(0, now() - started), now()), false);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await recordHealth(markFailure(endpoint, message, now()), persist);
+      await recordHealth(markFailure(endpoint, message, now()), false);
     }
   }
+  if (persist) await flushRpcHealth();
   return getChainHealth(chainId);
 }
 
@@ -200,16 +238,5 @@ function isEndpointFailure(message: string): boolean {
 async function recordHealth(health: RpcEndpointHealth, persist: boolean): Promise<void> {
   memoryHealth.set(healthKey(health.chainId, health.url), health);
   if (!persist) return;
-  try {
-    const store = await readStore();
-    const next = [
-      ...store.rpcHealth.filter(
-        (item) => !(item.chainId === health.chainId && item.url === health.url),
-      ),
-      health,
-    ];
-    await saveRpcHealth(next);
-  } catch {
-    // Health persistence is best-effort; request failover still works in memory.
-  }
+  await flushRpcHealth();
 }

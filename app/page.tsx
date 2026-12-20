@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import { readApiJson } from "@/lib/api-client";
 import type { Wallet } from "@/lib/types";
 
 export default function WalletsPage() {
@@ -15,7 +16,7 @@ export default function WalletsPage() {
 
   async function load() {
     const response = await fetch("/api/wallets");
-    const data = await response.json();
+    const data = await readApiJson<{ wallets?: Wallet[]; backend?: string }>(response);
     setWallets(data.wallets ?? []);
     setBackend(data.backend ?? "");
   }
@@ -23,14 +24,14 @@ export default function WalletsPage() {
   useEffect(() => {
     let cancelled = false;
     fetch("/api/wallets")
-      .then((response) => response.json())
+      .then((response) => readApiJson<{ wallets?: Wallet[]; backend?: string }>(response))
       .then((data) => {
         if (cancelled) return;
         setWallets(data.wallets ?? []);
         setBackend(data.backend ?? "");
       })
-      .catch(() => {
-        if (!cancelled) setError("Could not load wallets");
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load wallets");
       });
     return () => {
       cancelled = true;
@@ -45,9 +46,10 @@ export default function WalletsPage() {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ address, label }),
     });
-    const data = await response.json();
-    if (!response.ok) {
-      setError(data.error || "Could not add wallet");
+    try {
+      await readApiJson(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add wallet");
       return;
     }
     setAddress("");
@@ -61,9 +63,10 @@ export default function WalletsPage() {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ label: editLabel, address: editAddress }),
     });
-    const data = await response.json();
-    if (!response.ok) {
-      setError(data.error || "Could not update wallet");
+    try {
+      await readApiJson(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update wallet");
       return;
     }
     setEditing(null);

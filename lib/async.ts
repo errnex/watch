@@ -19,6 +19,18 @@ export async function mapLimit<T, R>(
   return results;
 }
 
+export function deadlineIn(ms: number): number {
+  return Date.now() + ms;
+}
+
+export function remainingMs(deadline: number): number {
+  return Math.max(0, deadline - Date.now());
+}
+
+export function isExpired(deadline?: number): boolean {
+  return deadline !== undefined && Date.now() >= deadline;
+}
+
 export async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

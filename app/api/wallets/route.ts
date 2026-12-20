@@ -1,12 +1,19 @@
 import { addWallet, listWallets, readStore, storeBackendName } from "@/lib/store";
 
 export async function GET() {
-  const store = await readStore();
-  return Response.json({
-    wallets: store.wallets,
-    lastScanAt: store.lastScanAt,
-    backend: storeBackendName(),
-  });
+  try {
+    const store = await readStore();
+    return Response.json({
+      wallets: store.wallets,
+      lastScanAt: store.lastScanAt,
+      backend: storeBackendName(),
+    });
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : "Could not load wallets." },
+      { status: 500 },
+    );
+  }
 }
 
 export async function POST(request: Request) {

@@ -1,4 +1,5 @@
-import { mapLimit, withTimeout } from "../async";
+import { deadlineIn, isExpired, mapLimit, withTimeout } from "../async";
+import { flushRpcHealth } from "../rpc/failover";
 import { CHAINS, EVM_CHAIN_IDS, TRANSFER_TOPIC, padTopicAddress } from "../chains";
 import { evmBlockNumber, evmGetBalance, evmGetLogsChunked, erc20Balance, erc20Metadata } from "../evm";
 import { formatUnits } from "../format";
@@ -10,15 +11,17 @@ import type { ChainId, EvmChainId, TokenHolding, TokenStatus, Wallet } from "../
 
 let scanLock: Promise<TokenHolding[]> | null = null;
 
-export async function scanAllTokens(): Promise<TokenHolding[]> {
+export async function scanAllTokens(budgetMs = 35_000): Promise<TokenHolding[]> {
   if (scanLock) return scanLock;
   scanLock = (async () => {
+    const deadline = deadlineIn(budgetMs);
     const store = await readStore();
-    const nested = await Promise.all(
-      store.wallets.map((wallet) => scanWalletTokens(wallet, store.chainConfigs)),
+    const nested = await mapLimit(store.wallets, 2, (wallet) =>
+      scanWalletTokens(wallet, store.chainConfigs, deadline, store.tokens),
     );
     const holdings = nested.flat();
     await saveTokens(holdings);
+    await flushRpcHealth();
     return holdings;
   })().finally(() => {
     scanLock = null;
@@ -31,6 +34,8 @@ export async function scanWalletTokens(
   chainConfigs = undefined as
     | { chainId: ChainId; enabled: boolean }[]
     | undefined,
+  deadline = deadlineIn(30_000),
+  previousTokens: TokenHolding[] = [],
 ): Promise<TokenHolding[]> {
   const configs = chainConfigs ?? (await readStore()).chainConfigs;
   const enabled = new Set(
@@ -38,15 +43,35 @@ export async function scanWalletTokens(
   );
   if (wallet.kind === "solana") {
     if (!enabled.has("solana")) return [];
-    return scanSolanaWallet(wallet);
+    try {
+      return await withTimeout(scanSolanaWallet(wallet), 12_000, previousFor(previousTokens, wallet.id, "solana"));
+    } catch (error) {
+      return previousFor(previousTokens, wallet.id, "solana").length
+        ? previousFor(previousTokens, wallet.id, "solana")
+        : [errorHolding(wallet, "ethereum", error)].map((item) => ({
+            ...item,
+            id: `${wallet.id}:solana:error`,
+            chainId: "solana" as const,
+            chainName: "Solana",
+            symbol: "SOL",
+            name: "Solana",
+            decimals: 9,
+          }));
+    }
   }
 
   const chainResults = await Promise.all(
     EVM_CHAIN_IDS.filter((chainId) => enabled.has(chainId)).map(async (chainId) => {
+      const previous = previousFor(previousTokens, wallet.id, chainId);
+      if (isExpired(deadline)) return previous.length ? previous : [errorHolding(wallet, chainId, new Error("Scan budget exhausted"))];
       try {
-        return await scanEvmWallet(wallet, chainId);
+        return await withTimeout(
+          scanEvmWallet(wallet, chainId),
+          12_000,
+          previous.length ? previous : [errorHolding(wallet, chainId, new Error("Chain scan timed out"))],
+        );
       } catch (error) {
-        return [errorHolding(wallet, chainId, error)];
+        return previous.length ? previous : [errorHolding(wallet, chainId, error)];
       }
     }),
   );
@@ -267,6 +292,10 @@ const POPULAR_TOKENS: Partial<Record<EvmChainId, string[]>> = {
     "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7",
   ],
 };
+
+function previousFor(tokens: TokenHolding[], walletId: string, chainId: ChainId): TokenHolding[] {
+  return tokens.filter((token) => token.walletId === walletId && token.chainId === chainId);
+}
 
 function errorHolding(wallet: Wallet, chainId: EvmChainId, error: unknown): TokenHolding {
   const chain = CHAINS[chainId];

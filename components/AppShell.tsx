@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { readApiJson } from "@/lib/api-client";
 
 const NAV = [
   { href: "/", label: "Wallets" },
@@ -22,10 +23,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setMessage("");
     try {
       const response = await fetch("/api/scan", { method: "POST" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Scan failed");
+      const data = await readApiJson<{
+        tokens: number;
+        approvals: number;
+        newTransfers: number;
+        errors?: string[];
+      }>(response);
+      const suffix =
+        data.errors && data.errors.length > 0 ? ` ${data.errors.length} chain warning(s).` : "";
+      const tokenLabel = data.tokens === 1 ? "token" : "tokens";
+      const approvalLabel = data.approvals === 1 ? "approval" : "approvals";
+      const transferLabel = data.newTransfers === 1 ? "new transfer" : "new transfers";
       setMessage(
-        `Scan complete: ${data.tokens} tokens, ${data.approvals} approvals, ${data.newTransfers} new transfers.`,
+        `Scan complete: ${data.tokens} ${tokenLabel}, ${data.approvals} ${approvalLabel}, ${data.newTransfers} ${transferLabel}.${suffix}`,
       );
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Scan failed");

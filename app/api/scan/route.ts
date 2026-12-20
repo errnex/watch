@@ -1,6 +1,6 @@
 import { runFullScan } from "@/lib/scan";
 
-export const maxDuration = 180;
+export const maxDuration = 60;
 
 export async function POST() {
   try {

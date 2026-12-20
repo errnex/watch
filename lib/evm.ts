@@ -5,6 +5,7 @@ import {
   hexToBigInt,
   type Hex,
 } from "viem";
+import { isExpired } from "./async";
 import { rpcCall } from "./rpc/failover";
 import type { ChainId } from "./types";
 
@@ -187,11 +188,13 @@ export async function evmGetLogsChunked(
   toBlock: bigint,
   topics: (string | null)[],
   address?: string,
+  options: { deadline?: number; initialSpan?: bigint } = {},
 ): Promise<RpcLog[]> {
   const logs: RpcLog[] = [];
   let cursor = fromBlock;
-  let span = 50n;
+  let span = options.initialSpan ?? 2_000n;
   while (cursor <= toBlock) {
+    if (isExpired(options.deadline)) break;
     const end = cursor + span - 1n > toBlock ? toBlock : cursor + span - 1n;
     try {
       const chunk = await evmGetLogs(chainId, {
@@ -202,10 +205,10 @@ export async function evmGetLogsChunked(
       });
       logs.push(...chunk);
       cursor = end + 1n;
-      if (span < 800n) span *= 2n;
+      if (span < 8_000n) span *= 2n;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (span > 20n && /range|limit|too large|exceed/i.test(message)) {
+      if (span > 20n && /range|limit|too large|exceed|limited to/i.test(message)) {
         span = span / 2n;
         continue;
       }

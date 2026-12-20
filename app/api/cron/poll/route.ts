@@ -1,6 +1,6 @@
 import { pollTransfers } from "@/lib/transfers/poll";
 
-export const maxDuration = 180;
+export const maxDuration = 60;
 
 function authorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET;

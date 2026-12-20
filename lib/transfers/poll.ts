@@ -1,3 +1,4 @@
+import { deadlineIn, isExpired, mapLimit } from "../async";
 import {
   CHAINS,
   EVM_CHAIN_IDS,
@@ -5,6 +6,7 @@ import {
   padTopicAddress,
   topicToAddress,
 } from "../chains";
+import { flushRpcHealth } from "../rpc/failover";
 import { notifyTransfers } from "../discord/notify";
 import {
   erc20Metadata,
@@ -38,7 +40,7 @@ export interface PollResult {
   errors: string[];
 }
 
-export async function pollTransfers(): Promise<PollResult> {
+export async function pollTransfers(deadline = deadlineIn(20_000)): Promise<PollResult> {
   const store = await readStore();
   const enabled = new Set(
     store.chainConfigs.filter((item) => item.enabled).map((item) => item.chainId),
@@ -47,36 +49,52 @@ export async function pollTransfers(): Promise<PollResult> {
   const checkpoints: Checkpoint[] = [];
   const errors: string[] = [];
 
+  const jobs: Array<() => Promise<void>> = [];
   for (const wallet of store.wallets) {
     if (wallet.kind === "solana") {
       if (!enabled.has("solana")) continue;
-      try {
-        const result = await pollSolana(wallet, store.checkpoints);
-        newTransfers.push(...result.events);
-        if (result.checkpoint) checkpoints.push(result.checkpoint);
-      } catch (error) {
-        errors.push(`${wallet.label} solana: ${error instanceof Error ? error.message : "poll failed"}`);
-      }
+      jobs.push(async () => {
+        if (isExpired(deadline)) {
+          errors.push(`${wallet.label} solana: poll budget exhausted`);
+          return;
+        }
+        try {
+          const result = await pollSolana(wallet, store.checkpoints);
+          newTransfers.push(...result.events);
+          if (result.checkpoint) checkpoints.push(result.checkpoint);
+        } catch (error) {
+          errors.push(`${wallet.label} solana: ${error instanceof Error ? error.message : "poll failed"}`);
+        }
+      });
       continue;
     }
 
     for (const chainId of EVM_CHAIN_IDS) {
       if (!enabled.has(chainId)) continue;
-      try {
-        const result = await pollEvm(wallet, chainId, store.checkpoints);
-        newTransfers.push(...result.events);
-        if (result.checkpoint) checkpoints.push(result.checkpoint);
-      } catch (error) {
-        errors.push(
-          `${wallet.label} ${chainId}: ${error instanceof Error ? error.message : "poll failed"}`,
-        );
-      }
+      jobs.push(async () => {
+        if (isExpired(deadline)) {
+          errors.push(`${wallet.label} ${chainId}: poll budget exhausted`);
+          return;
+        }
+        try {
+          const result = await pollEvm(wallet, chainId, store.checkpoints, deadline);
+          newTransfers.push(...result.events);
+          if (result.checkpoint) checkpoints.push(result.checkpoint);
+        } catch (error) {
+          errors.push(
+            `${wallet.label} ${chainId}: ${error instanceof Error ? error.message : "poll failed"}`,
+          );
+        }
+      });
     }
   }
+
+  await mapLimit(jobs, 4, (job) => job());
 
   const inserted = await appendTransfers(newTransfers);
   if (checkpoints.length) await upsertCheckpoints(checkpoints);
   await markScanned();
+  await flushRpcHealth();
   try {
     await notifyTransfers(inserted);
   } catch (error) {
@@ -89,6 +107,7 @@ async function pollEvm(
   wallet: Wallet,
   chainId: EvmChainId,
   checkpoints: Checkpoint[],
+  deadline?: number,
 ): Promise<{ events: TransferEvent[]; checkpoint?: Checkpoint }> {
   const latest = await evmBlockNumber(chainId);
   const previous = checkpoints.find(
@@ -110,15 +129,32 @@ async function pollEvm(
   const events: TransferEvent[] = [];
   const chain = CHAINS[chainId];
 
-  const incoming = await evmGetLogsChunked(chainId, start, latest, [
-    TRANSFER_TOPIC,
-    null,
-    padTopicAddress(wallet.address),
-  ]);
-  const outgoing = await evmGetLogsChunked(chainId, start, latest, [
-    TRANSFER_TOPIC,
-    padTopicAddress(wallet.address),
-  ]);
+  let incoming: Awaited<ReturnType<typeof evmGetLogsChunked>> = [];
+  let outgoing: Awaited<ReturnType<typeof evmGetLogsChunked>> = [];
+  try {
+    incoming = await evmGetLogsChunked(
+      chainId,
+      start,
+      latest,
+      [TRANSFER_TOPIC, null, padTopicAddress(wallet.address)],
+      undefined,
+      { deadline, initialSpan: 500n },
+    );
+  } catch {
+    incoming = [];
+  }
+  try {
+    outgoing = await evmGetLogsChunked(
+      chainId,
+      start,
+      latest,
+      [TRANSFER_TOPIC, padTopicAddress(wallet.address)],
+      undefined,
+      { deadline, initialSpan: 500n },
+    );
+  } catch {
+    outgoing = [];
+  }
 
   for (const log of incoming) {
     events.push(await evmTokenEvent(wallet, chainId, log, "IN"));
@@ -127,8 +163,9 @@ async function pollEvm(
     events.push(await evmTokenEvent(wallet, chainId, log, "OUT"));
   }
 
-  const nativeStart = latest - start > 25n ? latest - 25n : start;
+  const nativeStart = latest - start > 8n ? latest - 8n : start;
   for (let block = nativeStart; block <= latest; block += 1n) {
+    if (isExpired(deadline)) break;
     const full = await evmGetBlock(chainId, block);
     if (!full) continue;
     const timestamp = new Date(Number(BigInt(full.timestamp)) * 1000).toISOString();
